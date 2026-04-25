@@ -1,12 +1,7 @@
 <template>
   <div>
-    <div class="mb-6">
-      <div class="flex justify-between items-center mb-4">
-        <h1 class="fs-xl fw-bold">错题本</h1>
-        <div class="text-secondary">
-          共 {{ wrongAnswers.length }} 道错题
-        </div>
-      </div>
+    <div class="flex justify-between items-center mb-6">
+      <h1 class="fs-xl fw-bold">错题本</h1>
       
       <div class="flex gap-2">
         <button
@@ -23,6 +18,10 @@
         >
           待复习
         </button>
+      </div>
+      
+      <div class="text-secondary">
+        共 {{ wrongAnswers.length }} 道错题
       </div>
     </div>
 
