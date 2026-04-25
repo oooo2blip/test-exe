@@ -423,7 +423,8 @@ const startQuiz = async () => {
 
 const loadCurrentQuestion = async () => {
   try {
-    const response = await axios.get(`/api/questions/${questionIds.value[currentIndex.value]}`)
+    const questionId = questionIds.value[currentIndex.value]
+    const response = await axios.get(`/api/questions/${questionId}`)
     currentQuestion.value = response.data
     
     selectedAnswer.value = ''
@@ -432,9 +433,34 @@ const loadCurrentQuestion = async () => {
     isSubmitted.value = false
     isCorrect.value = false
     correctIndices.value = []
+    
+    const answerResponse = await axios.get(`/api/answers/${questionId}`)
+    if (answerResponse.data.answered) {
+      isSubmitted.value = true
+      isCorrect.value = answerResponse.data.is_correct
+      correctIndices.value = answerResponse.data.answer.split(',').map(Number)
+      
+      const userAnswer = answerResponse.data.user_answer
+      
+      if (currentQuestion.value.type === 'single') {
+        selectedAnswer.value = userAnswer
+      } else if (currentQuestion.value.type === 'multiple') {
+        selectedAnswers.value = userAnswer.split(',').filter(Boolean)
+        selectedAnswer.value = userAnswer
+      } else if (currentQuestion.value.type === 'judge') {
+        selectedAnswer.value = userAnswer
+      } else if (currentQuestion.value.type === 'fill') {
+        fillAnswer.value = userAnswer
+        selectedAnswer.value = userAnswer
+      }
+    }
   } catch (error) {
     console.error('加载题目失败:', error)
   }
+}
+
+const isQuestionAnswered = (questionId) => {
+  return answerResults.value.some(r => r.questionId === questionId)
 }
 
 const selectSingleAnswer = async (index) => {
@@ -479,6 +505,10 @@ const submitAnswer = async () => {
     isCorrect.value = response.data.is_correct
     
     correctIndices.value = response.data.correct_answer.split(',').map(Number)
+    
+    if (response.data.already_submitted) {
+      return
+    }
     
     if (isCorrect.value) {
       correctCount.value++
