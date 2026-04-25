@@ -4,7 +4,7 @@ import sqlite3
 import json
 import os
 import random
-from datetime import datetime
+from datetime import datetime, timedelta
 from contextlib import contextmanager
 
 app = Flask(__name__)
@@ -20,6 +20,22 @@ def get_db():
         yield conn
     finally:
         conn.close()
+
+def migrate_db():
+    with get_db() as db:
+        cursor = db.cursor()
+        
+        try:
+            cursor.execute("ALTER TABLE wrong_answers ADD COLUMN streak INTEGER DEFAULT 0")
+        except sqlite3.OperationalError:
+            pass
+        
+        try:
+            cursor.execute("ALTER TABLE wrong_answers ADD COLUMN next_review_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP")
+        except sqlite3.OperationalError:
+            pass
+        
+        db.commit()
 
 def init_db():
     with get_db() as db:
@@ -56,12 +72,15 @@ def init_db():
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 question_id INTEGER NOT NULL,
                 user_answer TEXT NOT NULL,
+                streak INTEGER DEFAULT 0,
+                next_review_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                 FOREIGN KEY (question_id) REFERENCES questions (id)
             )
         ''')
         
         db.commit()
+    migrate_db()
 
 def seed_data():
     with get_db() as db:
@@ -461,12 +480,36 @@ def get_wrong_answers():
     with get_db() as db:
         cursor = db.cursor()
         cursor.execute('''
-            SELECT wa.id, wa.question_id, wa.user_answer, wa.created_at,
+            SELECT wa.id, wa.question_id, wa.user_answer, wa.streak, wa.next_review_at, wa.created_at,
                    q.type, q.content, q.options, q.answer, q.explanation, q.category
             FROM wrong_answers wa
             JOIN questions q ON wa.question_id = q.id
             ORDER BY wa.created_at DESC
         ''')
+        rows = cursor.fetchall()
+        
+        wrong_answers = []
+        for row in rows:
+            wa = dict(row)
+            if wa['options']:
+                wa['options'] = json.loads(wa['options'])
+            wrong_answers.append(wa)
+        
+        return jsonify(wrong_answers)
+
+@app.route('/api/wrong-answers/review', methods=['GET'])
+def get_wrong_answers_for_review():
+    with get_db() as db:
+        cursor = db.cursor()
+        now = datetime.now().isoformat()
+        cursor.execute('''
+            SELECT wa.id, wa.question_id, wa.user_answer, wa.streak, wa.next_review_at, wa.created_at,
+                   q.type, q.content, q.options, q.answer, q.explanation, q.category
+            FROM wrong_answers wa
+            JOIN questions q ON wa.question_id = q.id
+            WHERE wa.next_review_at <= ?
+            ORDER BY wa.next_review_at ASC
+        ''', (now,))
         rows = cursor.fetchall()
         
         wrong_answers = []
@@ -487,6 +530,10 @@ def remove_wrong_answer(wrong_answer_id):
         
         return jsonify({'message': '移除成功'})
 
+def get_next_review_interval(streak):
+    intervals = {1: 1, 2: 3, 3: 7, 4: 15}
+    return intervals.get(streak, 15)
+
 @app.route('/api/wrong-answers/retry', methods=['POST'])
 def retry_wrong_answer():
     data = request.json
@@ -496,13 +543,18 @@ def retry_wrong_answer():
     with get_db() as db:
         cursor = db.cursor()
         
-        cursor.execute('SELECT question_id FROM wrong_answers WHERE id = ?', (wrong_answer_id,))
+        cursor.execute('''
+            SELECT wa.question_id, wa.streak 
+            FROM wrong_answers wa 
+            WHERE wa.id = ?
+        ''', (wrong_answer_id,))
         row = cursor.fetchone()
         
         if not row:
             return jsonify({'error': '错题记录不存在'}), 404
         
         question_id = row['question_id']
+        current_streak = row['streak']
         
         cursor.execute('SELECT type, answer, explanation FROM questions WHERE id = ?', (question_id,))
         row = cursor.fetchone()
@@ -513,16 +565,58 @@ def retry_wrong_answer():
         
         is_correct = check_answer(user_answer, correct_answer, question_type)
         
-        if is_correct:
-            cursor.execute('DELETE FROM wrong_answers WHERE id = ?', (wrong_answer_id,))
-        
-        db.commit()
-        
-        return jsonify({
-            'is_correct': is_correct,
-            'correct_answer': correct_answer,
-            'explanation': explanation
-        })
+        if not is_correct:
+            next_review_at = datetime.now() + timedelta(days=1)
+            cursor.execute('''
+                UPDATE wrong_answers 
+                SET streak = 0, next_review_at = ? 
+                WHERE id = ?
+            ''', (next_review_at.isoformat(), wrong_answer_id))
+            db.commit()
+            
+            return jsonify({
+                'is_correct': False,
+                'correct_answer': correct_answer,
+                'explanation': explanation,
+                'message': '连续正确次数归零了，明天再来试',
+                'streak': 0,
+                'next_review_at': next_review_at.isoformat()
+            })
+        else:
+            new_streak = current_streak + 1
+            
+            if new_streak >= 5:
+                cursor.execute('DELETE FROM wrong_answers WHERE id = ?', (wrong_answer_id,))
+                db.commit()
+                return jsonify({
+                    'is_correct': True,
+                    'correct_answer': correct_answer,
+                    'explanation': explanation,
+                    'message': '回答正确，已从错题本移除',
+                    'streak': new_streak,
+                    'next_review_at': None,
+                    'removed': True
+                })
+            else:
+                days = get_next_review_interval(new_streak)
+                next_review_at = datetime.now() + timedelta(days=days)
+                cursor.execute('''
+                    UPDATE wrong_answers 
+                    SET streak = ?, next_review_at = ? 
+                    WHERE id = ?
+                ''', (new_streak, next_review_at.isoformat(), wrong_answer_id))
+                db.commit()
+                
+                return jsonify({
+                    'is_correct': True,
+                    'correct_answer': correct_answer,
+                    'explanation': explanation,
+                    'message': '回答正确',
+                    'streak': new_streak,
+                    'next_review_at': next_review_at.isoformat(),
+                    'removed': False,
+                    'days_until_next_review': days
+                })
 
 @app.route('/api/statistics', methods=['GET'])
 def get_statistics():

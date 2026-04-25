@@ -1,9 +1,28 @@
 <template>
   <div>
-    <div class="flex justify-between items-center mb-6">
-      <h1 class="fs-xl fw-bold">错题本</h1>
-      <div class="text-secondary">
-        共 {{ wrongAnswers.length }} 道错题
+    <div class="mb-6">
+      <div class="flex justify-between items-center mb-4">
+        <h1 class="fs-xl fw-bold">错题本</h1>
+        <div class="text-secondary">
+          共 {{ wrongAnswers.length }} 道错题
+        </div>
+      </div>
+      
+      <div class="flex gap-2">
+        <button
+          class="btn"
+          :class="activeTab === 'all' ? 'btn-primary' : 'btn-outline'"
+          @click="switchTab('all')"
+        >
+          全部错题
+        </button>
+        <button
+          class="btn"
+          :class="activeTab === 'review' ? 'btn-primary' : 'btn-outline'"
+          @click="switchTab('review')"
+        >
+          待复习
+        </button>
       </div>
     </div>
 
@@ -13,8 +32,8 @@
 
     <div v-else-if="wrongAnswers.length === 0" class="empty-state">
       <div class="empty-icon">🎉</div>
-      <div class="empty-text">太棒了！暂无错题</div>
-      <div class="empty-hint">继续保持，加油！</div>
+      <div class="empty-text">{{ activeTab === 'review' ? '暂无待复习的错题' : '太棒了！暂无错题' }}</div>
+      <div class="empty-hint">{{ activeTab === 'review' ? '继续保持，或者切换到全部错题查看' : '继续保持，加油！' }}</div>
     </div>
 
     <div v-else>
@@ -24,13 +43,16 @@
         class="card"
       >
         <div class="flex justify-between items-start mb-4">
-          <div class="flex items-center gap-2">
+          <div class="flex items-center gap-2 flex-wrap">
             <span class="badge badge-danger">错题 #{{ index + 1 }}</span>
             <span :class="getTypeBadgeClass(wrongAnswer.type)">
               {{ getTypeLabel(wrongAnswer.type) }}
             </span>
             <span v-if="wrongAnswer.category" class="badge badge-info">
               {{ wrongAnswer.category }}
+            </span>
+            <span :class="getReviewStatusBadgeClass(wrongAnswer)">
+              {{ getReviewStatusText(wrongAnswer) }}
             </span>
           </div>
           <button
@@ -74,13 +96,22 @@
             <span class="text-secondary">{{ wrongAnswer.explanation }}</span>
           </div>
 
+          <div v-if="wrongAnswer.streak !== undefined" class="mb-4 text-secondary text-sm">
+            <span>连续正确: {{ wrongAnswer.streak }} 次</span>
+            <span v-if="wrongAnswer.next_review_at" class="ml-4">下次复习: {{ formatNextReview(wrongAnswer.next_review_at) }}</span>
+          </div>
+
           <div class="text-center">
             <button
               class="btn btn-primary"
               @click="startRetry(wrongAnswer)"
+              :disabled="!isReadyForReview(wrongAnswer)"
             >
               重新作答
             </button>
+            <span v-if="!isReadyForReview(wrongAnswer)" class="ml-2 text-secondary text-sm">
+              复习时间未到
+            </span>
           </div>
         </template>
 
@@ -203,17 +234,29 @@
                   {{ retryIsCorrect ? '✓' : '✗' }}
                 </span>
                 <span class="fs-lg fw-bold" :class="retryIsCorrect ? 'text-success' : 'text-danger'">
-                  {{ retryIsCorrect ? '回答正确！已从错题本移除' : '回答错误，请继续练习' }}
+                  {{ retryResultMessage }}
                 </span>
+              </div>
+              <div class="text-secondary mb-2">
+                {{ retryDetailMessage }}
               </div>
               <div v-if="wrongAnswer.explanation">
                 <span class="fw-bold">解析：</span>
                 <span class="text-secondary">{{ wrongAnswer.explanation }}</span>
               </div>
             </div>
+            
+            <div class="text-center">
+              <button
+                class="btn btn-default"
+                @click="cancelRetry"
+              >
+                返回列表
+              </button>
+            </div>
           </template>
 
-          <div class="text-center">
+          <div v-else class="text-center">
             <button
               class="btn btn-default"
               @click="cancelRetry"
@@ -242,13 +285,14 @@
 </template>
 
 <script setup>
-import { ref, onMounted } from 'vue'
+import { ref, computed, onMounted } from 'vue'
 import axios from 'axios'
 
 const wrongAnswers = ref([])
 const loading = ref(false)
 const showRemoveConfirm = ref(false)
 const removeTargetId = ref(null)
+const activeTab = ref('all')
 
 const retryWrongAnswerId = ref(null)
 const retrySelectedAnswer = ref('')
@@ -256,6 +300,8 @@ const retrySelectedAnswers = ref([])
 const retryFillAnswer = ref('')
 const retrySubmitted = ref(false)
 const retryIsCorrect = ref(false)
+const retryResultMessage = ref('')
+const retryDetailMessage = ref('')
 
 const getTypeLabel = (type) => {
   const labels = {
@@ -275,6 +321,51 @@ const getTypeBadgeClass = (type) => {
     fill: 'badge badge-success'
   }
   return classes[type] || 'badge badge-info'
+}
+
+const getReviewStatusBadgeClass = (wrongAnswer) => {
+  if (isReadyForReview(wrongAnswer)) {
+    return 'badge badge-danger'
+  }
+  return 'badge badge-secondary'
+}
+
+const getReviewStatusText = (wrongAnswer) => {
+  if (isReadyForReview(wrongAnswer)) {
+    return '待复习'
+  }
+  return '复习中'
+}
+
+const isReadyForReview = (wrongAnswer) => {
+  if (!wrongAnswer.next_review_at) return true
+  const now = new Date()
+  const reviewTime = new Date(wrongAnswer.next_review_at)
+  return now >= reviewTime
+}
+
+const formatNextReview = (dateStr) => {
+  if (!dateStr) return ''
+  const date = new Date(dateStr)
+  if (isNaN(date.getTime())) return dateStr
+  
+  const now = new Date()
+  const diffMs = date - now
+  
+  if (diffMs <= 0) {
+    return '已到期'
+  }
+  
+  const diffDays = Math.ceil(diffMs / (1000 * 60 * 60 * 24))
+  const diffHours = Math.ceil(diffMs / (1000 * 60 * 60))
+  
+  if (diffHours < 1) {
+    return '即将到期'
+  } else if (diffHours < 24) {
+    return `${diffHours}小时后`
+  } else {
+    return `${diffDays}天后`
+  }
 }
 
 const getCorrectIndices = (wrongAnswer) => {
@@ -320,13 +411,21 @@ const formatCorrectAnswer = (wrongAnswer) => {
 const loadWrongAnswers = async () => {
   loading.value = true
   try {
-    const response = await axios.get('/api/wrong-answers')
+    const url = activeTab.value === 'review' 
+      ? '/api/wrong-answers/review' 
+      : '/api/wrong-answers'
+    const response = await axios.get(url)
     wrongAnswers.value = response.data
   } catch (error) {
     console.error('加载错题本失败:', error)
   } finally {
     loading.value = false
   }
+}
+
+const switchTab = (tab) => {
+  activeTab.value = tab
+  loadWrongAnswers()
 }
 
 const confirmRemove = (id) => {
@@ -356,10 +455,13 @@ const startRetry = (wrongAnswer) => {
   retryFillAnswer.value = ''
   retrySubmitted.value = false
   retryIsCorrect.value = false
+  retryResultMessage.value = ''
+  retryDetailMessage.value = ''
 }
 
 const cancelRetry = () => {
   retryWrongAnswerId.value = null
+  loadWrongAnswers()
 }
 
 const selectRetrySingle = async (index, wrongAnswer) => {
@@ -404,10 +506,16 @@ const submitRetry = async (wrongAnswer) => {
     retryIsCorrect.value = response.data.is_correct
     
     if (response.data.is_correct) {
-      setTimeout(async () => {
-        cancelRetry()
-        await loadWrongAnswers()
-      }, 2000)
+      if (response.data.removed) {
+        retryResultMessage.value = '回答正确！已从错题本移除'
+        retryDetailMessage.value = `连续正确${response.data.streak}次，已掌握这道题`
+      } else {
+        retryResultMessage.value = '回答正确！'
+        retryDetailMessage.value = `连续正确${response.data.streak}次，${response.data.days_until_next_review}天后再来复习`
+      }
+    } else {
+      retryResultMessage.value = '回答错误'
+      retryDetailMessage.value = response.data.message || '请继续练习'
     }
   } catch (error) {
     console.error('提交重试答案失败:', error)
