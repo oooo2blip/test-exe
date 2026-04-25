@@ -311,6 +311,53 @@ def get_categories():
         categories = [row['category'] for row in rows]
         return jsonify(categories)
 
+@app.route('/api/answers', methods=['GET'])
+def get_all_answers():
+    with get_db() as db:
+        cursor = db.cursor()
+        cursor.execute('''
+            SELECT a.question_id, a.user_answer, a.is_correct, a.created_at,
+                   q.type, q.content, q.options, q.answer, q.explanation, q.category
+            FROM answers a
+            JOIN questions q ON a.question_id = q.id
+            ORDER BY a.created_at DESC
+        ''')
+        rows = cursor.fetchall()
+        
+        answers = []
+        for row in rows:
+            answer = dict(row)
+            if answer['options']:
+                answer['options'] = json.loads(answer['options'])
+            answer['is_correct'] = bool(answer['is_correct'])
+            answers.append(answer)
+        
+        return jsonify(answers)
+
+@app.route('/api/answers/<int:question_id>', methods=['GET'])
+def get_answer(question_id):
+    with get_db() as db:
+        cursor = db.cursor()
+        cursor.execute('''
+            SELECT a.question_id, a.user_answer, a.is_correct, a.created_at,
+                   q.type, q.content, q.options, q.answer, q.explanation, q.category
+            FROM answers a
+            JOIN questions q ON a.question_id = q.id
+            WHERE a.question_id = ?
+        ''', (question_id,))
+        row = cursor.fetchone()
+        
+        if not row:
+            return jsonify({'answered': False})
+        
+        answer = dict(row)
+        if answer['options']:
+            answer['options'] = json.loads(answer['options'])
+        answer['is_correct'] = bool(answer['is_correct'])
+        answer['answered'] = True
+        
+        return jsonify(answer)
+
 @app.route('/api/quiz/start', methods=['POST'])
 def start_quiz():
     data = request.json
@@ -346,6 +393,14 @@ def start_quiz():
             'total': len(question_ids)
         })
 
+def check_answer(user_answer, correct_answer, question_type):
+    if question_type == 'fill':
+        user_answer_clean = user_answer.strip().lower()
+        correct_answer_clean = correct_answer.strip().lower()
+        return user_answer_clean == correct_answer_clean
+    else:
+        return user_answer == correct_answer
+
 @app.route('/api/quiz/submit', methods=['POST'])
 def submit_answer():
     data = request.json
@@ -355,19 +410,29 @@ def submit_answer():
     with get_db() as db:
         cursor = db.cursor()
         
-        cursor.execute('SELECT answer, explanation FROM questions WHERE id = ?', (question_id,))
+        cursor.execute('SELECT type, answer, explanation FROM questions WHERE id = ?', (question_id,))
         row = cursor.fetchone()
         
         if not row:
             return jsonify({'error': '题目不存在'}), 404
         
+        question_type = row['type']
         correct_answer = row['answer']
         explanation = row['explanation']
         
-        is_correct = False
+        is_correct = check_answer(user_answer, correct_answer, question_type)
         
-        if user_answer == correct_answer:
-            is_correct = True
+        cursor.execute('SELECT * FROM answers WHERE question_id = ?', (question_id,))
+        existing_answer = cursor.fetchone()
+        
+        if existing_answer:
+            return jsonify({
+                'is_correct': bool(existing_answer['is_correct']),
+                'correct_answer': correct_answer,
+                'explanation': explanation,
+                'user_answer': existing_answer['user_answer'],
+                'already_submitted': True
+            })
         
         cursor.execute('''
             INSERT INTO answers (question_id, user_answer, is_correct)
@@ -387,7 +452,8 @@ def submit_answer():
         return jsonify({
             'is_correct': is_correct,
             'correct_answer': correct_answer,
-            'explanation': explanation
+            'explanation': explanation,
+            'already_submitted': False
         })
 
 @app.route('/api/wrong-answers', methods=['GET'])
@@ -438,18 +504,14 @@ def retry_wrong_answer():
         
         question_id = row['question_id']
         
-        cursor.execute('SELECT answer, explanation FROM questions WHERE id = ?', (question_id,))
+        cursor.execute('SELECT type, answer, explanation FROM questions WHERE id = ?', (question_id,))
         row = cursor.fetchone()
         
+        question_type = row['type']
         correct_answer = row['answer']
         explanation = row['explanation']
         
-        is_correct = (user_answer == correct_answer)
-        
-        cursor.execute('''
-            INSERT INTO answers (question_id, user_answer, is_correct)
-            VALUES (?, ?, ?)
-        ''', (question_id, user_answer, is_correct))
+        is_correct = check_answer(user_answer, correct_answer, question_type)
         
         if is_correct:
             cursor.execute('DELETE FROM wrong_answers WHERE id = ?', (wrong_answer_id,))
